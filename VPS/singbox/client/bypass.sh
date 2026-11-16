@@ -5,6 +5,10 @@ MARK_ID="0x100"
 NFT_TABLE="singbox_client_bypass"
 SSH_PORT="${SSH_PORT:-22}"
 INGRESS_TCP_PORTS="${INGRESS_TCP_PORTS-80,443}"
+# ports: mark new TCP connections to SSH_PORT and INGRESS_TCP_PORTS only.
+# all:   mark every new connection (any protocol) that arrives on the public
+#        interface for a local address, so replies never enter the TUN.
+INGRESS_MODE="${INGRESS_MODE:-ports}"
 
 BYPASS_RULE_PREF="5000"
 TAILSCALE_RULE_PREF="4004"
@@ -118,6 +122,16 @@ apply() {
   local ports=()
   local replace_table=""
   local family
+  local ingress_match
+  local ingress_desc
+
+  case "${INGRESS_MODE}" in
+    ports|all) ;;
+    *)
+      echo "Error: INGRESS_MODE must be ports or all." >&2
+      return 1
+      ;;
+  esac
 
   if ! validate_port "${SSH_PORT}"; then
     echo "Error: SSH_PORT must be a TCP port between 1 and 65535." >&2
@@ -158,6 +172,14 @@ apply() {
     exit 1
   fi
 
+  if [[ "${INGRESS_MODE}" == all ]]; then
+    ingress_match="iifname \"${public_iface}\" fib daddr type local ct state new"
+    ingress_desc="all new ingress connections to local addresses"
+  else
+    ingress_match="iifname \"${public_iface}\" tcp dport { ${ingress_ports} } ct state new"
+    ingress_desc="ingress TCP ports ${ingress_ports}"
+  fi
+
   # Keep existing protection during reload, including if a later command fails.
   for family in -4 -6; do
     ensure_rule "${family}" priority "${BYPASS_RULE_PREF}" fwmark "${MARK_ID}/${MARK_ID}" table main
@@ -176,7 +198,7 @@ ${replace_table}
 table inet ${NFT_TABLE} {
   chain prerouting {
     type filter hook prerouting priority mangle; policy accept;
-    iifname "${public_iface}" tcp dport { ${ingress_ports} } ct state new ct mark set ct mark | ${MARK_ID} meta mark set meta mark | ${MARK_ID} counter
+    ${ingress_match} ct mark set ct mark | ${MARK_ID} meta mark set meta mark | ${MARK_ID} counter
     # Keep marked ingress flows on main, including replies from containers.
     ct mark & ${MARK_ID} != 0 meta mark set meta mark | ${MARK_ID} counter
   }
@@ -194,7 +216,7 @@ NFT
     delete_rule "${family}" priority "${BYPASS_RULE_PREF}" fwmark "${MARK_ID}/0xffffffff" table main
   done
 
-  echo "Configured sing-box bypass rules for ${public_iface} (${public_ip}), ingress TCP ports ${ingress_ports}."
+  echo "Configured sing-box bypass rules for ${public_iface} (${public_ip}), ${ingress_desc}."
 }
 
 case "${1:-apply}" in

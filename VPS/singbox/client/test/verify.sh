@@ -69,6 +69,32 @@ ip -4 rule show | grep -Eq '^5000:[[:space:]]+from all fwmark 0x100/0x100 lookup
 ip -6 rule show | grep -Eq '^5000:[[:space:]]+from all fwmark 0x100/0x100 lookup main$'
 nft list chain inet singbox_client_bypass prerouting | grep -F 'ct mark &'
 
+echo "[verify] checking INGRESS_MODE=all marks every new local ingress connection"
+mkdir -p /etc/systemd/system/sing-box-client-bypass.service.d
+printf '[Service]\nEnvironment="INGRESS_MODE=all"\n' > /etc/systemd/system/sing-box-client-bypass.service.d/90-test-ingress-all.conf
+systemctl daemon-reload
+systemctl reload sing-box-client-bypass.service
+nft list chain inet singbox_client_bypass prerouting | grep -F 'fib daddr type local ct state new'
+if nft list chain inet singbox_client_bypass prerouting | grep -Fq 'tcp dport'; then
+  echo "INGRESS_MODE=all still restricted ingress to TCP ports" >&2
+  exit 1
+fi
+nft list table inet singbox_client_bypass | grep -Eq '[[:space:]]tcp sport 22[[:space:]]'
+rm -f /etc/systemd/system/sing-box-client-bypass.service.d/90-test-ingress-all.conf
+systemctl daemon-reload
+systemctl reload sing-box-client-bypass.service
+nft list chain inet singbox_client_bypass prerouting | grep -F 'tcp dport'
+printf '[Service]\nEnvironment="INGRESS_MODE=bogus"\n' > /etc/systemd/system/sing-box-client-bypass.service.d/90-test-ingress-bogus.conf
+systemctl daemon-reload
+if systemctl reload sing-box-client-bypass.service; then
+  echo "an invalid INGRESS_MODE was accepted" >&2
+  exit 1
+fi
+nft list chain inet singbox_client_bypass prerouting | grep -F 'tcp dport'
+rm -f /etc/systemd/system/sing-box-client-bypass.service.d/90-test-ingress-bogus.conf
+systemctl daemon-reload
+systemctl reload sing-box-client-bypass.service
+
 echo "[verify] checking sing-box-owned cleanup and restart"
 systemctl stop sing-box-client.service
 if systemctl is-active --quiet sing-box-client-bypass.service; then
